@@ -1,0 +1,129 @@
+import os
+import re
+import discord
+import logging
+from discord.ext import commands
+
+# --- CONFIGURATION ---
+MAIN_HITS_ID = 1411192869691330623
+HIGH_VALUE_ID = 1431847701531725825
+KEYWORD_CHANNELS = {
+    "adopt": 1431874863978512404,
+    "murder": 1431874895121350676,
+    "plants": 1431874954772873306,
+    "grow": 1431875050662920223
+}
+DOLLAR_THRESHOLD = 15_000_000
+KEYWORDS = [k.lower() for k in KEYWORD_CHANNELS.keys()]
+
+# --- LOGGING SETUP ---
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("discord_bot_monitor")
+
+# --- BOT SETUP ---
+intents = discord.Intents.default()
+intents.message_content = True
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+def extract_text_from_message(message):
+    """Extracts text from a regular message or webhook embed."""
+    try:
+        if message.content:
+            return message.content
+        elif message.embeds:
+            # Concatenate all embed descriptions and titles
+            text = ""
+            for embed in message.embeds:
+                if embed.title:
+                    text += f"{embed.title}\n"
+                if embed.description:
+                    text += f"{embed.description}\n"
+            return text.strip()
+        return ""
+    except Exception as e:
+        logger.error(f"Error extracting text: {e}")
+        return ""
+
+def find_dollar_amount(text):
+    """Find dollar amounts like $15,000,000 in the text."""
+    try:
+        matches = re.findall(r"\$(\d{1,3}(?:,\d{3})+)", text.replace(".", ""))
+        for match in matches:
+            amount = int(match.replace(",", ""))
+            if amount >= DOLLAR_THRESHOLD:
+                return amount
+        return None
+    except Exception as e:
+        logger.error(f"Error in find_dollar_amount: {e}")
+        return None
+
+def find_keywords(text):
+    """Returns all matched keywords in the text (case-insensitive)."""
+    try:
+        found = []
+        for kw in KEYWORDS:
+            if re.search(rf"\b{kw}\b", text, re.IGNORECASE):
+                found.append(kw)
+        return found
+    except Exception as e:
+        logger.error(f"Error in find_keywords: {e}")
+        return []
+
+async def safe_send(channel, content):
+    """Safely send a message to a channel."""
+    try:
+        if channel:
+            await channel.send(content)
+    except Exception as e:
+        logger.error(f"Failed to send message: {e}")
+
+@bot.event
+async def on_ready():
+    logger.info(f"Bot is online as {bot.user}")
+
+@bot.event
+async def on_message(message):
+    # Ignore messages from this bot
+    if message.author == bot.user:
+        return
+
+    try:
+        # Only monitor the main hits channel
+        if message.channel.id != MAIN_HITS_ID:
+            return
+
+        text = extract_text_from_message(message)
+        if not text:
+            return
+
+        # 1. Dollar Amount Filter
+        dollar_amount = find_dollar_amount(text)
+        if dollar_amount:
+            channel = bot.get_channel(HIGH_VALUE_ID)
+            if channel:
+                await safe_send(channel, text)
+
+        # 2. Keyword Filters
+        keywords_found = find_keywords(text)
+        for kw in keywords_found:
+            target_channel_id = KEYWORD_CHANNELS.get(kw)
+            if target_channel_id:
+                channel = bot.get_channel(target_channel_id)
+                if channel:
+                    await safe_send(channel, text)  # Silent forwarding
+
+    except Exception as e:
+        logger.error(f"Error in on_message: {e}")
+
+@bot.event
+async def on_error(event, *args, **kwargs):
+    logger.exception(f"Unhandled error in event {event}")
+
+# --- BOT TOKEN SETUP ---
+TOKEN = os.getenv("DISCORD_TOKEN") or "YOUR_BOT_TOKEN_HERE"  # Replace with secure token storage
+
+if __name__ == "__main__":
+    try:
+        bot.run(TOKEN)
+    except Exception as e:
+        logger.critical(f"Bot crashed: {e}")
